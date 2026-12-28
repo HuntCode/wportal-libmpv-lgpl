@@ -91,6 +91,12 @@ jobs:
           export PKG_CONFIG_LIBDIR="${DEPS_PREFIX}/lib/pkgconfig:${DEPS_PREFIX}/lib64/pkgconfig"
           export PKG_CONFIG_PATH="${PKG_CONFIG_LIBDIR}"
 
+          # Rewrite any cached .pc references to MSYS2 .dll.a stubs to their static .a counterparts
+          for pc in "${DEPS_PREFIX}/lib/pkgconfig/"*.pc; do
+            [[ -f "${pc}" ]] || continue
+            sed -i 's|\.dll\.a|.a|g' "${pc}"
+          done
+
           # 1. zlib (Zlib license, static)
           echo "=== [1/7] Building zlib ${ZLIB_VERSION} ==="
           git clone --depth 1 --branch "${ZLIB_VERSION}" https://github.com/madler/zlib.git "${WORK_DIR}/zlib"
@@ -245,6 +251,12 @@ jobs:
 
           export PKG_CONFIG_LIBDIR="${DEPS_PREFIX}/lib/pkgconfig:${DEPS_PREFIX}/lib64/pkgconfig"
           export PKG_CONFIG_PATH="${PKG_CONFIG_LIBDIR}"
+
+          # Rewrite any cached .pc references to MSYS2 .dll.a stubs to their static .a counterparts
+          for pc in "${DEPS_PREFIX}/lib/pkgconfig/"*.pc; do
+            [[ -f "${pc}" ]] || continue
+            sed -i 's|\.dll\.a|.a|g' "${pc}"
+          done
 
           echo "=== Building mpv ${MPV_VERSION} (LGPL-2.1, libmpv-2.dll) ==="
           rm -rf "${WORK_DIR}/mpv" "${WORK_DIR}/mpv_build"
