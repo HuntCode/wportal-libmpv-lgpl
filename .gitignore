@@ -1,0 +1,5 @@
+work_win/
+out_windows_x64/
+dist/
+__pycache__/
+*.pyc

@@ -1,0 +1,397 @@
+name: Build & Release Pure-LGPLv2.1 libmpv (No OpenH264)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to publish (e.g. v0.42.0-lgpl.1)"
+        required: true
+        default: "v0.42.0-lgpl.1"
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  MPV_VERSION: "v0.42.0"
+  FFMPEG_VERSION: "8.1.4"
+  LIBPLACEBO_VERSION: "v7.387.0"
+  LIBASS_VERSION: "0.17.4"
+  HARFBUZZ_VERSION: "10.2.0"
+  FREETYPE_VERSION: "VER-2-13-3"
+  FRIBIDI_VERSION: "v1.0.16"
+  ZLIB_VERSION: "v1.3.1"
+
+jobs:
+  build-windows-x64:
+    name: "Build (windows-x64)"
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up MSYS2 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
+            make
+            diffutils
+            tar
+            xz
+            curl
+            git
+
+      - name: Resolve tag
+        id: ver
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.version }}"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build pure-LGPLv2.1 no-openh264 libmpv-2.dll (windows-x64)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          # Prevent GCC/Meson/ld from dynamically linking libwinpthread-1.dll
+          rm -f /ucrt64/lib/libwinpthread.dll.a /ucrt64/lib/libpthread.dll.a
+
+          ROOT_DIR="$(pwd)"
+          WORK_DIR="${ROOT_DIR}/work_win"
+          DEPS_PREFIX="${WORK_DIR}/deps"
+          STAGE_DIR="${WORK_DIR}/stage"
+          mkdir -p "${WORK_DIR}" "${DEPS_PREFIX}/include" "${DEPS_PREFIX}/lib/pkgconfig" "${STAGE_DIR}"
+          DEPS_WIN="$(cygpath -m "${DEPS_PREFIX}")"
+          STAGE_WIN="$(cygpath -m "${STAGE_DIR}")"
+
+          # Strictly isolate pkg-config to our static build prefix (zero accidental MSYS2 dynamic deps)
+          export PKG_CONFIG_LIBDIR="${DEPS_PREFIX}/lib/pkgconfig:${DEPS_PREFIX}/lib64/pkgconfig"
+          export PKG_CONFIG_PATH="${PKG_CONFIG_LIBDIR}"
+
+          # 1. zlib (Zlib license, static)
+          echo "=== [1/8] Building zlib ${ZLIB_VERSION} ==="
+          git clone --depth 1 --branch "${ZLIB_VERSION}" https://github.com/madler/zlib.git "${WORK_DIR}/zlib"
+          cmake -S "${WORK_DIR}/zlib" -B "${WORK_DIR}/zlib_build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${DEPS_WIN}" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DZLIB_BUILD_EXAMPLES=OFF
+          cmake --build "${WORK_DIR}/zlib_build" --parallel
+          cmake --install "${WORK_DIR}/zlib_build"
+          rm -f "${DEPS_PREFIX}/bin/"*zlib*.dll "${DEPS_PREFIX}/lib/"*.dll.a
+          if [[ -f "${DEPS_PREFIX}/lib/libzlibstatic.a" && ! -f "${DEPS_PREFIX}/lib/libz.a" ]]; then
+            cp -f "${DEPS_PREFIX}/lib/libzlibstatic.a" "${DEPS_PREFIX}/lib/libz.a"
+          fi
+          cat << EOF > "${DEPS_PREFIX}/lib/pkgconfig/zlib.pc"
+          prefix=${DEPS_WIN}
+          exec_prefix=\${prefix}
+          libdir=\${exec_prefix}/lib
+          includedir=\${prefix}/include
+
+          Name: zlib
+          Description: zlib compression library
+          Version: 1.3.1
+          Libs: -L\${libdir} -lz
+          Cflags: -I\${includedir}
+          EOF
+
+          # 2. FriBidi (LGPL-2.1, static)
+          echo "=== [2/8] Building fribidi ${FRIBIDI_VERSION} ==="
+          git clone --depth 1 --branch "${FRIBIDI_VERSION}" https://github.com/fribidi/fribidi.git "${WORK_DIR}/fribidi"
+          meson setup "${WORK_DIR}/fribidi_build" "${WORK_DIR}/fribidi" \
+            --prefix="${DEPS_WIN}" \
+            --buildtype=release \
+            --default-library=static \
+            -Ddocs=false -Dtests=false -Dbin=false
+          ninja -C "${WORK_DIR}/fribidi_build" install
+
+          # 3. FreeType (FTL, static)
+          echo "=== [3/8] Building freetype ${FREETYPE_VERSION} ==="
+          git clone --depth 1 --branch "${FREETYPE_VERSION}" https://github.com/freetype/freetype.git "${WORK_DIR}/freetype"
+          meson setup "${WORK_DIR}/freetype_build" "${WORK_DIR}/freetype" \
+            --prefix="${DEPS_WIN}" \
+            --buildtype=release \
+            --default-library=static \
+            -Dzlib=enabled -Dbzip2=disabled -Dpng=disabled -Dharfbuzz=disabled -Dbrotli=disabled -Dtests=disabled
+          ninja -C "${WORK_DIR}/freetype_build" install
+
+          # 4. HarfBuzz (MIT, static)
+          echo "=== [4/8] Building harfbuzz ${HARFBUZZ_VERSION} ==="
+          git clone --depth 1 --branch "${HARFBUZZ_VERSION}" https://github.com/harfbuzz/harfbuzz.git "${WORK_DIR}/harfbuzz"
+          meson setup "${WORK_DIR}/harfbuzz_build" "${WORK_DIR}/harfbuzz" \
+            --prefix="${DEPS_WIN}" \
+            --buildtype=release \
+            --default-library=static \
+            -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled -Dcairo=disabled \
+            -Dicu=disabled -Dgraphite2=disabled -Dgdi=disabled -Ddirectwrite=disabled \
+            -Dtests=disabled -Ddocs=disabled -Dbenchmark=disabled -Dutilities=disabled
+          ninja -C "${WORK_DIR}/harfbuzz_build" install
+
+          # 5. libass (ISC, static, native Windows DirectWrite)
+          echo "=== [5/8] Building libass ${LIBASS_VERSION} ==="
+          git clone --depth 1 --branch "${LIBASS_VERSION}" https://github.com/libass/libass.git "${WORK_DIR}/libass"
+          meson setup "${WORK_DIR}/libass_build" "${WORK_DIR}/libass" \
+            --prefix="${DEPS_WIN}" \
+            --buildtype=release \
+            --default-library=static \
+            -Dfontconfig=disabled -Ddirectwrite=enabled -Dasm=disabled -Dlibunibreak=disabled \
+            -Dtest=disabled -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled -Dcheckasm=disabled
+          ninja -C "${WORK_DIR}/libass_build" install
+
+          # 6. libplacebo (LGPL-2.1, static, OpenGL)
+          echo "=== [6/8] Building libplacebo ${LIBPLACEBO_VERSION} ==="
+          git clone --depth 1 --branch "${LIBPLACEBO_VERSION}" https://github.com/haasn/libplacebo.git "${WORK_DIR}/libplacebo"
+          git -C "${WORK_DIR}/libplacebo" submodule update --init --recursive
+          meson setup "${WORK_DIR}/libplacebo_build" "${WORK_DIR}/libplacebo" \
+            --prefix="${DEPS_WIN}" \
+            --buildtype=release \
+            --default-library=static \
+            -Dopengl=enabled -Dgl-proc-addr=enabled \
+            -Dd3d11=disabled -Dvulkan=disabled -Dshaderc=disabled -Dglslang=disabled \
+            -Dlcms=disabled -Ddovi=disabled -Dlibdovi=disabled -Dunwind=disabled -Dxxhash=disabled \
+            -Ddemos=false -Dtests=false -Dbench=false -Dfuzz=false
+          ninja -C "${WORK_DIR}/libplacebo_build" install
+
+          # 7. FFmpeg 8.1.4 (pure LGPL-2.1, static, ZERO openh264, Schannel HTTPS + D3D11VA/DXVA2)
+          echo "=== [7/8] Building FFmpeg ${FFMPEG_VERSION} (static, LGPL-2.1, no openh264) ==="
+          curl -fL --retry 3 -o "${WORK_DIR}/ffmpeg.tar.xz" "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+          tar -xf "${WORK_DIR}/ffmpeg.tar.xz" -C "${WORK_DIR}"
+          mkdir -p "${WORK_DIR}/ff_build"
+          pushd "${WORK_DIR}/ff_build" >/dev/null
+          "${WORK_DIR}/ffmpeg-${FFMPEG_VERSION}/configure" \
+            --prefix="${DEPS_PREFIX}" \
+            --arch=x86_64 \
+            --target-os=mingw32 \
+            --disable-gpl \
+            --disable-nonfree \
+            --disable-version3 \
+            --enable-static \
+            --disable-shared \
+            --disable-debug \
+            --disable-programs \
+            --disable-doc \
+            --disable-avdevice \
+            --disable-autodetect \
+            --enable-w32threads \
+            --disable-pthreads \
+            --enable-zlib \
+            --enable-schannel \
+            --enable-d3d11va \
+            --enable-dxva2 \
+            --enable-hwaccels \
+            --extra-cflags="-I${DEPS_WIN}/include -O2" \
+            --extra-ldflags="-L${DEPS_WIN}/lib" \
+            --pkg-config-flags="--static" || { tail -n 50 ffbuild/config.log; exit 1; }
+
+          grep -qx "#define CONFIG_LIBOPENH264 0" config.h
+          grep -qx "#define CONFIG_GPL 0" config.h
+          grep -qx "#define CONFIG_NONFREE 0" config.h
+          grep -qx "#define CONFIG_GPLV3 0" config.h
+          grep -qx "#define CONFIG_LGPLV3 0" config.h
+          grep -qx "#define CONFIG_SCHANNEL 1" config.h
+
+          make -j"$(nproc)"
+          make install
+          popd >/dev/null
+
+          # Ensure every static .pc forces static libstdc++ linkage when mpv links libmpv-2.dll
+          for pc in "${DEPS_PREFIX}/lib/pkgconfig/"*.pc; do
+            [[ -f "${pc}" ]] || continue
+            sed -i 's|-lstdc++|-Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic|g' "${pc}"
+          done
+
+          # 8. mpv v0.42.0 (pure LGPL-2.1, -Dgpl=false, libmpv-2.dll)
+          echo "=== [8/8] Building mpv ${MPV_VERSION} (LGPL-2.1, libmpv-2.dll) ==="
+          git clone --depth 1 --branch "${MPV_VERSION}" https://github.com/mpv-player/mpv.git "${WORK_DIR}/mpv"
+          meson setup "${WORK_DIR}/mpv_build" "${WORK_DIR}/mpv" \
+            --prefix="${STAGE_WIN}" \
+            --buildtype=release \
+            --default-library=shared \
+            --strip \
+            -Dc_link_args="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lstdc++ -lgcc -lgcc_eh -lwinpthread -Wl,-Bdynamic" \
+            -Dcpp_link_args="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lstdc++ -lgcc -lgcc_eh -lwinpthread -Wl,-Bdynamic" \
+            -Dgpl=false \
+            -Dlibmpv=true \
+            -Dcplayer=false \
+            -Dtests=false \
+            -Dwin32-threads=enabled \
+            -Dwasapi=enabled \
+            -Dgl=enabled \
+            -Dgl-win32=enabled \
+            -Dgl-dxinterop=enabled \
+            -Dplain-gl=enabled \
+            -Dd3d-hwaccel=enabled \
+            -Dd3d9-hwaccel=enabled \
+            -Dgl-dxinterop-d3d9=enabled \
+            -Dzlib=enabled \
+            -Diconv=disabled \
+            -Dd3d11=disabled \
+            -Ddirect3d=disabled \
+            -Dshaderc=disabled \
+            -Dspirv-cross=disabled \
+            -Dvulkan=disabled \
+            -Degl-angle=disabled \
+            -Degl-angle-lib=disabled \
+            -Degl-angle-win32=disabled \
+            -Dlua=disabled \
+            -Djavascript=disabled \
+            -Dlibbluray=disabled \
+            -Dlibarchive=disabled \
+            -Dlibavdevice=disabled \
+            -Dlibcurl=disabled \
+            -Dlcms2=disabled \
+            -Djpeg=disabled \
+            -Dzimg=disabled \
+            -Duchardet=disabled \
+            -Drubberband=disabled \
+            -Dvapoursynth=disabled \
+            -Dsubrandr=disabled \
+            -Dcplugins=disabled \
+            -Dmanpage-build=disabled \
+            -Dhtml-build=disabled \
+            -Dpdf-build=disabled || { tail -n 80 "${WORK_DIR}/mpv_build/meson-logs/meson-log.txt"; exit 1; }
+
+          ninja -C "${WORK_DIR}/mpv_build" install
+
+          OUT_ROOT="${ROOT_DIR}/out_windows_x64"
+          rm -rf "${OUT_ROOT}"
+          mkdir -p "${OUT_ROOT}/bin" "${OUT_ROOT}/lib" "${OUT_ROOT}/include"
+          cp -f "${STAGE_DIR}/bin/libmpv-2.dll" "${OUT_ROOT}/bin/libmpv-2.dll"
+          cp -a "${STAGE_DIR}/include/mpv" "${OUT_ROOT}/include/mpv"
+          ls -lh "${OUT_ROOT}/bin" "${OUT_ROOT}/include/mpv"
+
+      - name: Audit libmpv-2.dll (clean PATH), write .def, and generate MSVC libmpv.lib
+        shell: pwsh
+        run: |
+          $msysObjdump = @(
+            "$env:RUNNER_TEMP\msys64\ucrt64\bin\objdump.exe",
+            "D:\a\_temp\msys64\ucrt64\bin\objdump.exe",
+            "C:\msys64\ucrt64\bin\objdump.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $msysObjdump) { throw "Could not locate MSYS2 UCRT64 objdump.exe" }
+          Write-Host "Using objdump: $msysObjdump"
+
+          # Run compliance audit + live ctypes.CDLL load WITHOUT MSYS2 on PATH!
+          python scripts/audit_libmpv.py `
+            --dll out_windows_x64/bin/libmpv-2.dll `
+            --write-def out_windows_x64/bin/libmpv-2.def `
+            --objdump "$msysObjdump"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Generate MSVC x64 import library (libmpv.lib)
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $libExe = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Recurse -Filter "lib.exe" | Where-Object { $_.FullName -match "Hostx64\\x64\\lib\.exe$" } | Select-Object -First 1 -ExpandProperty FullName
+          Write-Host "Using MSVC lib.exe: $libExe"
+          & $libExe /nologo /machine:x64 /def:out_windows_x64/bin/libmpv-2.def /out:out_windows_x64/lib/libmpv.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem out_windows_x64/bin, out_windows_x64/lib
+
+      - name: Package windows-x64 archive
+        shell: bash
+        run: |
+          python3 - << 'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+
+          tag = "${{ steps.ver.outputs.tag }}"
+          mpv_ver = "${{ env.MPV_VERSION }}"
+          ff_ver = "${{ env.FFMPEG_VERSION }}"
+          out_root = Path("out_windows_x64")
+          dist = Path("dist")
+          dist.mkdir(parents=True, exist_ok=True)
+          out_zip = dist / "wportal-libmpv-lgpl-windows-x64.zip"
+
+          files = {}
+          with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              for p in sorted(out_root.rglob("*")):
+                  if p.is_file():
+                      rel = p.relative_to(out_root).as_posix()
+                      zf.write(p, rel)
+                      if rel.startswith("bin/") and rel.endswith(".dll"):
+                          files[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+              manifest = {
+                  "name": "wportal-libmpv-lgpl",
+                  "mpv_version": mpv_ver.lstrip("v"),
+                  "ffmpeg_version": ff_ver,
+                  "version": tag.lstrip("v"),
+                  "tag": tag,
+                  "target": "windows-x64",
+                  "license": "LGPL-2.1-or-later",
+                  "gpl": False,
+                  "openh264": False,
+                  "binaries": files,
+              }
+              zf.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
+              zf.write("README.md", "README.md")
+          print(f"[SUCCESS] Packed {out_zip} ({out_zip.stat().st_size / 1048576:.2f} MB)")
+          PY
+
+      - name: Upload windows-x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wportal-libmpv-lgpl-windows-x64
+          path: dist/wportal-libmpv-lgpl-windows-x64.zip
+
+  release:
+    name: "Publish GitHub Release"
+    needs:
+      - build-windows-x64
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist_all
+          merge-multiple: true
+
+      - name: Compute checksums & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.version }}"
+          fi
+          cd dist_all
+          sha256sum wportal-libmpv-lgpl-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cd ..
+
+          cat << 'EOF' > release_notes.md
+          Pure **LGPL-2.1-or-later** `libmpv` (`v0.42.0`, `-Dgpl=false`) Windows x64 shared library embedding pure LGPL-2.1 **FFmpeg `8.1.4`** (`CONFIG_GPL=0`, `CONFIG_NONFREE=0`, `CONFIG_LGPLV3=0`, `CONFIG_LIBOPENH264=0`):
+
+          - `windows-x64`: `libmpv-2.dll` + MSVC `libmpv.lib` + `mpv/*.h` headers
+          - Native Windows Schannel HTTPS, D3D11VA/DXVA2 hwdec, OpenGL `vo=gpu` + `mpv_render_context`, WASAPI audio, DirectWrite subtitles (`libass`)
+          - Zero `openh264`, zero GPL/nonfree, zero MinGW runtime DLL dependencies (verified by live `ctypes.CDLL` load + `mpv_initialize` smoke test)
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist_all/* --clobber
+          else
+            gh release create "${TAG}" dist_all/* \
+              --title "wportal-libmpv-lgpl ${TAG}" \
+              --notes-file release_notes.md
+          fi
