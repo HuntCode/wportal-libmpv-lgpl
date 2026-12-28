@@ -8,6 +8,7 @@ pure-LGPLv2.1 no-openh264 Windows libmpv-2.dll builds.
 import argparse
 import ctypes
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -53,27 +54,56 @@ FORBIDDEN_DLL_PREFIXES = (
 )
 
 
-def extract_exports_and_write_def(dll_path: Path, def_path: Path, objdump: str) -> list[str]:
-    out = subprocess.check_output([objdump, "-p", str(dll_path)], text=True, errors="replace")
+def _parse_pe64_exports(dll_path: Path) -> list[str]:
+    data = dll_path.read_bytes()
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    assert data[pe_off : pe_off + 4] == b"PE\x00\x00", f"Not a PE file: {dll_path}"
+    num_sec = struct.unpack_from("<H", data, pe_off + 6)[0]
+    opt_sz = struct.unpack_from("<H", data, pe_off + 20)[0]
+    opt_off = pe_off + 24
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    assert magic == 0x20B, f"Not PE32+ (64-bit) DLL: {dll_path}"
+    exp_rva, _ = struct.unpack_from("<II", data, opt_off + 112)
+    if not exp_rva:
+        return []
+
+    sec_off = opt_off + opt_sz
+    sections = []
+    for i in range(num_sec):
+        s = sec_off + i * 40
+        vsize, vrva, rsize, roff = struct.unpack_from("<IIII", data, s + 8)
+        sections.append((vrva, max(vsize, rsize), roff))
+
+    def rva_to_off(rva: int) -> int:
+        for vrva, span, roff in sections:
+            if vrva <= rva < vrva + span:
+                return roff + (rva - vrva)
+        raise ValueError(f"Unmapped RVA {hex(rva)}")
+
+    eo = rva_to_off(exp_rva)
+    num_names = struct.unpack_from("<I", data, eo + 24)[0]
+    names_rva = struct.unpack_from("<I", data, eo + 32)[0]
+    names_off = rva_to_off(names_rva)
     exports: list[str] = []
-    in_exports = False
-    for line in out.splitlines():
-        if "[Ordinal/Name Pointer] Table" in line:
-            in_exports = True
-            continue
-        if in_exports:
-            m = re.match(r"^\s*\[\s*\d+\]\s+([A-Za-z0-9_@]+)\s*$", line)
-            if m:
-                exports.append(m.group(1))
-            elif line.strip() == "" and exports:
-                break
-    assert len(exports) >= 25, f"Unexpectedly few exports ({len(exports)}) in {dll_path.name}"
-    for req in ("mpv_create", "mpv_initialize", "mpv_command_async", "mpv_terminate_destroy", "mpv_render_context_create"):
-        assert req in exports, f"Missing required export {req!r} in {dll_path.name}"
-    def_lines = [f"LIBRARY {dll_path.name}", "EXPORTS"] + [f"    {sym}" for sym in sorted(set(exports))]
-    def_path.write_text("\n".join(def_lines) + "\n", encoding="utf-8", newline="\n")
-    print(f"[AUDIT] Wrote {len(exports)} exports to {def_path}")
+    for i in range(num_names):
+        nrva = struct.unpack_from("<I", data, names_off + i * 4)[0]
+        no = rva_to_off(nrva)
+        end = data.index(b"\x00", no)
+        exports.append(data[no:end].decode("ascii", errors="replace"))
     return exports
+
+
+def extract_exports_and_write_def(dll_path: Path, def_path: Path, objdump: str) -> list[str]:
+    del objdump  # PE32+ export table is parsed directly without relying on objdump output formatting
+    exports = _parse_pe64_exports(dll_path)
+    mpv_exports = sorted({sym for sym in exports if sym.startswith("mpv_")})
+    assert len(mpv_exports) >= 25, f"Unexpectedly few mpv_* exports ({len(mpv_exports)} / total {len(exports)}) in {dll_path.name}"
+    for req in ("mpv_create", "mpv_initialize", "mpv_command_async", "mpv_terminate_destroy", "mpv_render_context_create"):
+        assert req in mpv_exports, f"Missing required export {req!r} in {dll_path.name}"
+    def_lines = [f"LIBRARY {dll_path.name}", "EXPORTS"] + [f"    {sym}" for sym in mpv_exports]
+    def_path.write_text("\n".join(def_lines) + "\n", encoding="utf-8", newline="\n")
+    print(f"[AUDIT] Wrote {len(mpv_exports)} mpv_* exports (of {len(exports)} total) to {def_path}")
+    return mpv_exports
 
 
 def audit_dll(dll_path: Path, objdump: str) -> None:
