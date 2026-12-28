@@ -229,9 +229,11 @@ jobs:
         run: |
           set -euo pipefail
           # Remove MinGW dynamic import stubs right before linking libmpv-2.dll so ld links ONLY static .a runtimes
-          # (zero libstdc++-6.dll, libgcc_s_seh-1.dll, or libwinpthread-1.dll, and zero duplicate stdc++ symbols)
+          # (zero libstdc++-6.dll, libgcc_s_seh-1.dll, libwinpthread-1.dll, libbz2-1.dll, or libiconv-2.dll)
+          ls -la /ucrt64/lib/libbz2* /ucrt64/lib/libiconv* || true
           rm -f /ucrt64/lib/libwinpthread.dll.a /ucrt64/lib/libpthread.dll.a \
-                /ucrt64/lib/libstdc++.dll.a /ucrt64/lib/libgcc_s.dll.a
+                /ucrt64/lib/libstdc++.dll.a /ucrt64/lib/libgcc_s.dll.a \
+                /ucrt64/lib/libbz2.dll.a /ucrt64/lib/libiconv.dll.a
 
           ROOT_DIR="$(pwd)"
           WORK_DIR="${ROOT_DIR}/work_win"
