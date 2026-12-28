@@ -68,34 +68,31 @@ jobs:
           fi
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
-      - name: Cache static dependencies (zlib..FFmpeg 8.1.4)
-        uses: actions/cache@v4
+      - name: Restore static dependencies cache (zlib..FFmpeg 8.1.4)
+        id: deps-cache
+        uses: actions/cache/restore@v4
         with:
           path: work_win/deps
-          key: libmpv-static-deps-win64-${{ env.FFMPEG_VERSION }}-${{ env.LIBPLACEBO_VERSION }}-${{ env.LIBASS_VERSION }}-${{ env.HARFBUZZ_VERSION }}-${{ env.FREETYPE_VERSION }}-${{ env.FRIBIDI_VERSION }}-${{ env.ZLIB_VERSION }}
+          key: libmpv-static-deps-v2-win64-${{ env.FFMPEG_VERSION }}-${{ env.LIBPLACEBO_VERSION }}-${{ env.LIBASS_VERSION }}-${{ env.HARFBUZZ_VERSION }}-${{ env.FREETYPE_VERSION }}-${{ env.FRIBIDI_VERSION }}-${{ env.ZLIB_VERSION }}
 
-      - name: Build pure-LGPLv2.1 no-openh264 libmpv-2.dll (windows-x64)
+      - name: Build static dependencies (zlib..FFmpeg 8.1.4, pure LGPLv2.1, no openh264)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          # Prevent GCC/Meson/ld from dynamically linking libwinpthread-1.dll
           rm -f /ucrt64/lib/libwinpthread.dll.a /ucrt64/lib/libpthread.dll.a
 
           ROOT_DIR="$(pwd)"
           WORK_DIR="${ROOT_DIR}/work_win"
           DEPS_PREFIX="${WORK_DIR}/deps"
-          STAGE_DIR="${WORK_DIR}/stage"
-          mkdir -p "${WORK_DIR}" "${DEPS_PREFIX}/include" "${DEPS_PREFIX}/lib/pkgconfig" "${STAGE_DIR}"
+          mkdir -p "${WORK_DIR}" "${DEPS_PREFIX}/include" "${DEPS_PREFIX}/lib/pkgconfig"
           DEPS_WIN="$(cygpath -m "${DEPS_PREFIX}")"
-          STAGE_WIN="$(cygpath -m "${STAGE_DIR}")"
 
-          # Strictly isolate pkg-config to our static build prefix (zero accidental MSYS2 dynamic deps)
           export PKG_CONFIG_LIBDIR="${DEPS_PREFIX}/lib/pkgconfig:${DEPS_PREFIX}/lib64/pkgconfig"
           export PKG_CONFIG_PATH="${PKG_CONFIG_LIBDIR}"
 
-          if [[ ! -f "${DEPS_PREFIX}/lib/libavfilter.a" ]]; then
           # 1. zlib (Zlib license, static)
-          echo "=== [1/8] Building zlib ${ZLIB_VERSION} ==="
+          echo "=== [1/7] Building zlib ${ZLIB_VERSION} ==="
           git clone --depth 1 --branch "${ZLIB_VERSION}" https://github.com/madler/zlib.git "${WORK_DIR}/zlib"
           cmake -S "${WORK_DIR}/zlib" -B "${WORK_DIR}/zlib_build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -122,7 +119,7 @@ jobs:
           EOF
 
           # 2. FriBidi (LGPL-2.1, static)
-          echo "=== [2/8] Building fribidi ${FRIBIDI_VERSION} ==="
+          echo "=== [2/7] Building fribidi ${FRIBIDI_VERSION} ==="
           git clone --depth 1 --branch "${FRIBIDI_VERSION}" https://github.com/fribidi/fribidi.git "${WORK_DIR}/fribidi"
           meson setup "${WORK_DIR}/fribidi_build" "${WORK_DIR}/fribidi" \
             --prefix="${DEPS_WIN}" \
@@ -132,7 +129,7 @@ jobs:
           ninja -C "${WORK_DIR}/fribidi_build" install
 
           # 3. FreeType (FTL, static)
-          echo "=== [3/8] Building freetype ${FREETYPE_VERSION} ==="
+          echo "=== [3/7] Building freetype ${FREETYPE_VERSION} ==="
           git clone --depth 1 --branch "${FREETYPE_VERSION}" https://github.com/freetype/freetype.git "${WORK_DIR}/freetype"
           meson setup "${WORK_DIR}/freetype_build" "${WORK_DIR}/freetype" \
             --prefix="${DEPS_WIN}" \
@@ -142,7 +139,7 @@ jobs:
           ninja -C "${WORK_DIR}/freetype_build" install
 
           # 4. HarfBuzz (MIT, static)
-          echo "=== [4/8] Building harfbuzz ${HARFBUZZ_VERSION} ==="
+          echo "=== [4/7] Building harfbuzz ${HARFBUZZ_VERSION} ==="
           git clone --depth 1 --branch "${HARFBUZZ_VERSION}" https://github.com/harfbuzz/harfbuzz.git "${WORK_DIR}/harfbuzz"
           meson setup "${WORK_DIR}/harfbuzz_build" "${WORK_DIR}/harfbuzz" \
             --prefix="${DEPS_WIN}" \
@@ -154,7 +151,7 @@ jobs:
           ninja -C "${WORK_DIR}/harfbuzz_build" install
 
           # 5. libass (ISC, static, native Windows DirectWrite)
-          echo "=== [5/8] Building libass ${LIBASS_VERSION} ==="
+          echo "=== [5/7] Building libass ${LIBASS_VERSION} ==="
           git clone --depth 1 --branch "${LIBASS_VERSION}" https://github.com/libass/libass.git "${WORK_DIR}/libass"
           meson setup "${WORK_DIR}/libass_build" "${WORK_DIR}/libass" \
             --prefix="${DEPS_WIN}" \
@@ -165,7 +162,7 @@ jobs:
           ninja -C "${WORK_DIR}/libass_build" install
 
           # 6. libplacebo (LGPL-2.1, static, OpenGL)
-          echo "=== [6/8] Building libplacebo ${LIBPLACEBO_VERSION} ==="
+          echo "=== [6/7] Building libplacebo ${LIBPLACEBO_VERSION} ==="
           git clone --depth 1 --branch "${LIBPLACEBO_VERSION}" https://github.com/haasn/libplacebo.git "${WORK_DIR}/libplacebo"
           git -C "${WORK_DIR}/libplacebo" submodule update --init --recursive
           meson setup "${WORK_DIR}/libplacebo_build" "${WORK_DIR}/libplacebo" \
@@ -179,7 +176,7 @@ jobs:
           ninja -C "${WORK_DIR}/libplacebo_build" install
 
           # 7. FFmpeg 8.1.4 (pure LGPL-2.1, static, ZERO openh264, Schannel HTTPS + D3D11VA/DXVA2)
-          echo "=== [7/8] Building FFmpeg ${FFMPEG_VERSION} (static, LGPL-2.1, no openh264) ==="
+          echo "=== [7/7] Building FFmpeg ${FFMPEG_VERSION} (static, LGPL-2.1, no openh264) ==="
           curl -fL --retry 3 -o "${WORK_DIR}/ffmpeg.tar.xz" "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
           tar -xf "${WORK_DIR}/ffmpeg.tar.xz" -C "${WORK_DIR}"
           mkdir -p "${WORK_DIR}/ff_build"
@@ -219,29 +216,50 @@ jobs:
           make -j"$(nproc)"
           make install
           popd >/dev/null
-          else
-            echo "=== Reusing cached static dependencies in ${DEPS_PREFIX} ==="
-          fi
 
-          # Ensure every static .pc forces static libstdc++ linkage when mpv links libmpv-2.dll
-          for pc in "${DEPS_PREFIX}/lib/pkgconfig/"*.pc; do
-            [[ -f "${pc}" ]] || continue
-            if ! grep -q -- "-Wl,-Bstatic -lstdc++" "${pc}"; then
-              sed -i 's|-lstdc++|-Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic|g' "${pc}"
-            fi
-          done
+      - name: Save static dependencies cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work_win/deps
+          key: libmpv-static-deps-v2-win64-${{ env.FFMPEG_VERSION }}-${{ env.LIBPLACEBO_VERSION }}-${{ env.LIBASS_VERSION }}-${{ env.HARFBUZZ_VERSION }}-${{ env.FREETYPE_VERSION }}-${{ env.FRIBIDI_VERSION }}-${{ env.ZLIB_VERSION }}
 
-          # 8. mpv v0.42.0 (pure LGPL-2.1, -Dgpl=false, libmpv-2.dll)
-          echo "=== [8/8] Building mpv ${MPV_VERSION} (LGPL-2.1, libmpv-2.dll) ==="
+      - name: Build pure-LGPLv2.1 no-openh264 libmpv-2.dll (mpv v0.42.0)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          # Remove MinGW dynamic import stubs right before linking libmpv-2.dll so ld links ONLY static .a runtimes
+          # (zero libstdc++-6.dll, libgcc_s_seh-1.dll, or libwinpthread-1.dll, and zero duplicate stdc++ symbols)
+          rm -f /ucrt64/lib/libwinpthread.dll.a /ucrt64/lib/libpthread.dll.a \
+                /ucrt64/lib/libstdc++.dll.a /ucrt64/lib/libgcc_s.dll.a
+
+          ROOT_DIR="$(pwd)"
+          WORK_DIR="${ROOT_DIR}/work_win"
+          DEPS_PREFIX="${WORK_DIR}/deps"
+          STAGE_DIR="${WORK_DIR}/stage"
+          mkdir -p "${STAGE_DIR}"
+          DEPS_WIN="$(cygpath -m "${DEPS_PREFIX}")"
+          STAGE_WIN="$(cygpath -m "${STAGE_DIR}")"
+
+          export PKG_CONFIG_LIBDIR="${DEPS_PREFIX}/lib/pkgconfig:${DEPS_PREFIX}/lib64/pkgconfig"
+          export PKG_CONFIG_PATH="${PKG_CONFIG_LIBDIR}"
+
+          echo "=== Building mpv ${MPV_VERSION} (LGPL-2.1, libmpv-2.dll) ==="
+          rm -rf "${WORK_DIR}/mpv" "${WORK_DIR}/mpv_build"
           git clone --depth 1 --branch "${MPV_VERSION}" https://github.com/mpv-player/mpv.git "${WORK_DIR}/mpv"
+
+          # Fix upstream mpv v0.42.0 meson.build bug: vf_d3d11vpp.c (built under d3d-hwaccel=enabled)
+          # requires video/out/gpu/d3d11_helpers.c & HAVE_DXGI_DEBUG_D3D11 even when vo d3d11=disabled.
+          sed -i "s|if features\['d3d11'\] or features\['egl-angle-win32'\] or (features\['vulkan'\] and win32)|if features['d3d11'] or features['egl-angle-win32'] or (features['vulkan'] and win32) or win32|" \
+            "${WORK_DIR}/mpv/meson.build"
+
           meson setup "${WORK_DIR}/mpv_build" "${WORK_DIR}/mpv" \
             --prefix="${STAGE_WIN}" \
             --buildtype=release \
             --default-library=shared \
             --strip \
-            -Dc_args="-DHAVE_DXGI_DEBUG_D3D11=1" \
-            -Dc_link_args="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lstdc++ -lgcc -lgcc_eh -lwinpthread -Wl,-Bdynamic" \
-            -Dcpp_link_args="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lstdc++ -lgcc -lgcc_eh -lwinpthread -Wl,-Bdynamic" \
+            -Dc_link_args="-static-libgcc -static-libstdc++" \
+            -Dcpp_link_args="-static-libgcc -static-libstdc++" \
             -Dgpl=false \
             -Dlibmpv=true \
             -Dcplayer=false \
