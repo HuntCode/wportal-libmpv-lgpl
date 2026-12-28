@@ -68,6 +68,12 @@ jobs:
           fi
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
+      - name: Cache static dependencies (zlib..FFmpeg 8.1.4)
+        uses: actions/cache@v4
+        with:
+          path: work_win/deps
+          key: libmpv-static-deps-win64-${{ env.FFMPEG_VERSION }}-${{ env.LIBPLACEBO_VERSION }}-${{ env.LIBASS_VERSION }}-${{ env.HARFBUZZ_VERSION }}-${{ env.FREETYPE_VERSION }}-${{ env.FRIBIDI_VERSION }}-${{ env.ZLIB_VERSION }}
+
       - name: Build pure-LGPLv2.1 no-openh264 libmpv-2.dll (windows-x64)
         shell: msys2 {0}
         run: |
@@ -87,6 +93,7 @@ jobs:
           export PKG_CONFIG_LIBDIR="${DEPS_PREFIX}/lib/pkgconfig:${DEPS_PREFIX}/lib64/pkgconfig"
           export PKG_CONFIG_PATH="${PKG_CONFIG_LIBDIR}"
 
+          if [[ ! -f "${DEPS_PREFIX}/lib/libavfilter.a" ]]; then
           # 1. zlib (Zlib license, static)
           echo "=== [1/8] Building zlib ${ZLIB_VERSION} ==="
           git clone --depth 1 --branch "${ZLIB_VERSION}" https://github.com/madler/zlib.git "${WORK_DIR}/zlib"
@@ -212,11 +219,16 @@ jobs:
           make -j"$(nproc)"
           make install
           popd >/dev/null
+          else
+            echo "=== Reusing cached static dependencies in ${DEPS_PREFIX} ==="
+          fi
 
           # Ensure every static .pc forces static libstdc++ linkage when mpv links libmpv-2.dll
           for pc in "${DEPS_PREFIX}/lib/pkgconfig/"*.pc; do
             [[ -f "${pc}" ]] || continue
-            sed -i 's|-lstdc++|-Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic|g' "${pc}"
+            if ! grep -q -- "-Wl,-Bstatic -lstdc++" "${pc}"; then
+              sed -i 's|-lstdc++|-Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic|g' "${pc}"
+            fi
           done
 
           # 8. mpv v0.42.0 (pure LGPL-2.1, -Dgpl=false, libmpv-2.dll)
@@ -227,6 +239,7 @@ jobs:
             --buildtype=release \
             --default-library=shared \
             --strip \
+            -Dc_args="-DHAVE_DXGI_DEBUG_D3D11=1" \
             -Dc_link_args="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lstdc++ -lgcc -lgcc_eh -lwinpthread -Wl,-Bdynamic" \
             -Dcpp_link_args="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lstdc++ -lgcc -lgcc_eh -lwinpthread -Wl,-Bdynamic" \
             -Dgpl=false \
